@@ -1,3 +1,5 @@
+🌐 **Language / 语言：** [English](README.md) | [简体中文](README.zh-CN.md)
+
 # ⚖️ LLM Panel Agent Team
 
 Several models review the same thing independently, then argue about it. One script, one
