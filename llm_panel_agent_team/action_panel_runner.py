@@ -1,11 +1,18 @@
-"""GitHub Actions runner for llm_panel_agent_team.
+"""Cloud runner for LLM Panel.
 
-Runs one or two panel agents through OpenRouter or direct provider APIs,
-performs an independent first round and a cross-review second round, then
-writes Markdown and/or Word output under a run-specific output directory.
+Modes:
+- ask: one model, one-shot consultation.
+- debate: two models, round 1 independent answers + round 2 anonymous cross-review.
 
-API keys are read only from environment variables. They are never written
-into output files or printed to stdout.
+Providers:
+- tokenclub: OpenAI-compatible endpoint, default https://api.tokenclub.hk/v1
+- openrouter: OpenAI-compatible OpenRouter endpoint
+- openai: official OpenAI SDK endpoint
+- anthropic: official Anthropic SDK
+- google: Google GenAI SDK
+
+Secrets are read only from environment variables and are never printed or written to output.
+Slot-specific PANEL_API_KEY_1 / PANEL_API_KEY_2 override provider-level keys when present.
 """
 
 from __future__ import annotations
@@ -19,57 +26,51 @@ from pathlib import Path
 from typing import Optional
 
 PROVIDER_SECRET = {
+    "tokenclub": "TOKENCLUB_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GOOGLE_API_KEY",
 }
 
-ROUND1_PROMPT = """You are an independent expert on a multi-model review panel.
-Analyze the user's topic independently. Do not assume that another model agrees with you.
-Give a useful, concrete answer with: key conclusions, reasoning, important uncertainties,
-risks or failure modes, and any alternative interpretation that deserves attention.
+PROVIDER_BASE_URL = {
+    "tokenclub": "TOKENCLUB_BASE_URL",
+    "openrouter": "OPENROUTER_BASE_URL",
+}
 
-USER TOPIC:
+PROVIDER_BASE_DEFAULT = {
+    "tokenclub": "https://api.tokenclub.hk/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
+ROUND1_PROMPT = """You are an independent expert.
+Answer the user's request directly and carefully. Distinguish facts, assumptions, uncertainty,
+and recommendations. Look for missing constraints or failure modes when relevant.
+
+USER REQUEST:
 {topic}
 """
 
-ROUND2_PROMPT = """This is round 2 of a multi-model panel.
-Re-read the original topic, your own round-1 answer, and the anonymized answer(s) from the
-other reviewer(s). Critically compare them. Do not agree just to be polite.
+ROUND2_PROMPT = """This is round 2 of a two-model review.
+Re-read the original request, your own round-1 answer, and the OTHER reviewer's anonymous
+round-1 answer. Critically compare them. Do not agree merely to be polite.
 
-For each important disagreement or omission, use one of these labels:
-- AGREE: the other answer is supported and materially consistent with your view.
-- DISAGREE: identify the specific claim you reject and explain why.
-- REFINE: both answers contain part of the truth; state the more precise formulation.
+Use these labels when useful:
+- AGREE: the other answer is supported and materially consistent.
+- DISAGREE: identify a specific claim you reject and explain why.
+- REFINE: both contain part of the truth; state the more precise formulation.
 - MISSED: the other reviewer caught something important that you missed.
 
-Finish with a section named FINAL_POSITION that states your revised final view after the
-cross-review.
+Finish with a section named FINAL_POSITION that gives your revised final answer after review.
 
-ORIGINAL TOPIC:
+ORIGINAL REQUEST:
 {topic}
 
 YOUR ROUND-1 ANSWER:
 {own}
 
-OTHER REVIEWER ANSWERS (ANONYMIZED):
-{others}
-"""
-
-SELF_REVIEW_PROMPT = """This is round 2 of a one-model panel run.
-No second model was configured, so perform an adversarial self-review instead of a
-cross-review. Re-read the original topic and your round-1 answer. Look specifically for
-unsupported assumptions, missing alternatives, factual uncertainty, and overconfident
-claims. Correct anything that should change.
-
-Finish with a section named FINAL_POSITION that states the revised final view.
-
-ORIGINAL TOPIC:
-{topic}
-
-ROUND-1 ANSWER:
-{own}
+OTHER REVIEWER:
+{other}
 """
 
 
@@ -79,6 +80,7 @@ class Agent:
     provider: str
     model: str
     key: str
+    base_url: Optional[str] = None
 
     @property
     def name(self) -> str:
@@ -102,11 +104,28 @@ class Answer:
     round2_cost: Optional[float] = None
 
 
-def _env_bool(name: str, default: bool = True) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+def _provider_key(slot: int, provider: str) -> str:
+    override = os.getenv(f"PANEL_API_KEY_{slot}", "").strip()
+    if override:
+        return override
+    secret_name = PROVIDER_SECRET[provider]
+    key = os.getenv(secret_name, "").strip()
+    if not key:
+        raise SystemExit(
+            f"Missing secret for Agent {slot}: set PANEL_API_KEY_{slot} or {secret_name}."
+        )
+    return key
+
+
+def _provider_base(slot: int, provider: str) -> Optional[str]:
+    slot_override = os.getenv(f"PANEL_BASE_URL_{slot}", "").strip()
+    if slot_override:
+        return slot_override.rstrip("/")
+    env_name = PROVIDER_BASE_URL.get(provider)
+    if not env_name:
+        return None
+    value = os.getenv(env_name, "").strip() or PROVIDER_BASE_DEFAULT[provider]
+    return value.rstrip("/")
 
 
 def _extract_openai_usage(response):
@@ -126,12 +145,11 @@ def _extract_openai_usage(response):
 def call_provider(agent: Agent, prompt: str, timeout: float):
     provider = agent.provider
 
-    if provider in {"openrouter", "openai"}:
+    if provider in {"tokenclub", "openrouter", "openai"}:
         from openai import OpenAI
-
         kwargs = {"api_key": agent.key}
-        if provider == "openrouter":
-            kwargs["base_url"] = "https://openrouter.ai/api/v1"
+        if agent.base_url:
+            kwargs["base_url"] = agent.base_url
         client = OpenAI(**kwargs)
         create_kwargs = {
             "model": agent.model,
@@ -147,7 +165,6 @@ def call_provider(agent: Agent, prompt: str, timeout: float):
 
     if provider == "anthropic":
         from anthropic import Anthropic
-
         client = Anthropic(api_key=agent.key, timeout=timeout)
         response = client.messages.create(
             model=agent.model,
@@ -164,7 +181,6 @@ def call_provider(agent: Agent, prompt: str, timeout: float):
 
     if provider == "google":
         from google import genai
-
         client = genai.Client(api_key=agent.key)
         response = client.models.generate_content(model=agent.model, contents=prompt)
         text = (getattr(response, "text", None) or "").strip()
@@ -173,7 +189,7 @@ def call_provider(agent: Agent, prompt: str, timeout: float):
         to = int(getattr(usage, "candidates_token_count", 0) or 0)
         return text, ti, to, None
 
-    raise ValueError(f"unsupported provider: {provider}")
+    raise ValueError(f"Unsupported provider: {provider}")
 
 
 def ask(agent: Agent, prompt: str, timeout: float) -> Answer:
@@ -181,7 +197,7 @@ def ask(agent: Agent, prompt: str, timeout: float) -> Answer:
     try:
         text, ti, to, cost = call_provider(agent, prompt, timeout)
         if not text:
-            raise RuntimeError("provider returned an empty answer")
+            raise RuntimeError("Provider returned an empty answer.")
         return Answer(agent, "ok", text, time.time() - t0, ti, to, cost)
     except Exception as exc:
         return Answer(agent, "error", f"{type(exc).__name__}: {exc}", time.time() - t0)
@@ -192,7 +208,7 @@ def ask_round2(answer: Answer, prompt: str, timeout: float) -> None:
     try:
         text, ti, to, cost = call_provider(answer.agent, prompt, timeout)
         if not text:
-            raise RuntimeError("provider returned an empty answer")
+            raise RuntimeError("Provider returned an empty answer.")
         answer.round2_status = "ok"
         answer.round2_text = text
         answer.round2_tokens_in = ti
@@ -204,48 +220,47 @@ def ask_round2(answer: Answer, prompt: str, timeout: float) -> None:
     answer.round2_seconds = time.time() - t0
 
 
-def load_agents():
+def load_agents(mode: str):
+    required_slots = (1,) if mode == "ask" else (1, 2)
     agents = []
-    for slot in (1, 2):
-        provider = os.getenv(f"PROVIDER_{slot}", "none").strip().lower()
+    for slot in required_slots:
+        provider = os.getenv(f"PROVIDER_{slot}", "").strip().lower()
         model = os.getenv(f"MODEL_{slot}", "").strip()
-        if provider in {"", "none"}:
-            continue
+        if not provider:
+            raise SystemExit(f"PROVIDER_{slot} is required in {mode} mode.")
         if provider not in PROVIDER_SECRET:
-            raise SystemExit(f"PROVIDER_{slot}={provider!r} is not supported")
-        if not model:
-            raise SystemExit(f"MODEL_{slot} is required when PROVIDER_{slot}={provider}")
-        secret_name = PROVIDER_SECRET[provider]
-        key = os.getenv(secret_name, "").strip()
-        if not key:
             raise SystemExit(
-                f"Missing GitHub Secret {secret_name} for Agent {slot} ({provider}/{model})."
+                f"PROVIDER_{slot}={provider!r} is unsupported. "
+                f"Use one of: {', '.join(PROVIDER_SECRET)}"
             )
-        agents.append(Agent(slot, provider, model, key))
-
-    if not agents:
-        raise SystemExit("No agent configured. Configure PROVIDER_1/MODEL_1 at minimum.")
+        if not model:
+            raise SystemExit(f"MODEL_{slot} is required.")
+        agents.append(
+            Agent(
+                slot=slot,
+                provider=provider,
+                model=model,
+                key=_provider_key(slot, provider),
+                base_url=_provider_base(slot, provider),
+            )
+        )
     return agents
 
 
 def fmt_cost(value):
-    return "n/a" if value is None else f"${value:.6f}"
+    return "n/a" if value is None else f"USD {value:.6f}"
 
 
-def report_markdown(topic: str, answers, run_id: str) -> str:
+def report_markdown(mode: str, topic: str, answers, run_id: str) -> str:
+    title = "LLM Consultation" if mode == "ask" else "LLM Panel — Two-Round Debate"
     lines = [
-        "# LLM Panel — Two-Round Review",
-        "",
+        f"# {title}", "",
         f"- GitHub Actions run: `{run_id}`",
-        f"- Panel size: **{len(answers)}**",
-        "- API keys: **not stored in this report**",
-        "",
-        "## Topic",
-        "",
-        topic,
-        "",
-        "## Run summary",
-        "",
+        f"- Mode: **{mode}**",
+        f"- Model count: **{len(answers)}**",
+        "- API keys: **never stored in this report**", "",
+        "## Request", "", topic, "",
+        "## Run summary", "",
         "| agent | round 1 | round 2 | tokens in/out | reported cost |",
         "|---|---|---|---:|---:|",
     ]
@@ -259,41 +274,37 @@ def report_markdown(topic: str, answers, run_id: str) -> str:
             f"{a.round2_status} ({a.round2_seconds:.1f}s) | {ti:,}/{to:,} | {fmt_cost(total_cost)} |"
         )
 
-    lines += ["", "## Round 1 — Independent answers", ""]
-    for a in answers:
-        lines += [f"### {a.agent.name}", "", a.text, ""]
-
-    lines += ["", "## Round 2 — Cross-review / adversarial review", ""]
-    for a in answers:
-        lines += [f"### {a.agent.name}", "", a.round2_text or "_Round 2 not run._", ""]
-
-    lines += [
-        "",
-        "## Reading note",
-        "",
-        "This report preserves each model's independent answer and its revised second-round position. "
-        "It does not treat majority agreement as proof; the human reader remains the final decision-maker.",
-        "",
-    ]
+    if mode == "ask":
+        lines += ["", "## Answer", "", answers[0].text, ""]
+    else:
+        lines += ["", "## Round 1 — Independent answers", ""]
+        for a in answers:
+            lines += [f"### {a.agent.name}", "", a.text, ""]
+        lines += ["", "## Round 2 — Anonymous cross-review", ""]
+        for a in answers:
+            lines += [f"### {a.agent.name}", "", a.round2_text or "_Round 2 not run._", ""]
+        lines += [
+            "## Reading note", "",
+            "The report preserves both independent answers and both revised positions. "
+            "Agreement is not treated as proof; the human reader remains the final decision-maker.", "",
+        ]
     return "\n".join(lines)
 
 
-def write_docx(path: Path, topic: str, answers, run_id: str) -> None:
+def write_docx(path: Path, mode: str, topic: str, answers, run_id: str) -> None:
     from docx import Document
-
+    title = "LLM Consultation" if mode == "ask" else "LLM Panel — Two-Round Debate"
     doc = Document()
-    doc.add_heading("LLM Panel — Two-Round Review", level=0)
+    doc.add_heading(title, level=0)
     doc.add_paragraph(f"GitHub Actions run: {run_id}")
-    doc.add_paragraph(f"Panel size: {len(answers)}")
+    doc.add_paragraph(f"Mode: {mode}")
     doc.add_paragraph("API keys are not stored in this document.")
-
-    doc.add_heading("Topic", level=1)
+    doc.add_heading("Request", level=1)
     doc.add_paragraph(topic)
 
     doc.add_heading("Run summary", level=1)
     table = doc.add_table(rows=1, cols=5)
-    headers = ["Agent", "Round 1", "Round 2", "Tokens in/out", "Reported cost"]
-    for idx, text in enumerate(headers):
+    for idx, text in enumerate(["Agent", "Round 1", "Round 2", "Tokens in/out", "Reported cost"]):
         table.rows[0].cells[idx].text = text
     for a in answers:
         row = table.add_row().cells
@@ -308,44 +319,42 @@ def write_docx(path: Path, topic: str, answers, run_id: str) -> None:
             f"{ti:,}/{to:,}",
             fmt_cost(total_cost),
         ]
-        for idx, text in enumerate(values):
-            row[idx].text = text
+        for idx, value in enumerate(values):
+            row[idx].text = value
 
-    doc.add_heading("Round 1 — Independent answers", level=1)
-    for a in answers:
-        doc.add_heading(a.agent.name, level=2)
-        doc.add_paragraph(a.text)
-
-    doc.add_heading("Round 2 — Cross-review / adversarial review", level=1)
-    for a in answers:
-        doc.add_heading(a.agent.name, level=2)
-        doc.add_paragraph(a.round2_text or "Round 2 not run.")
-
-    doc.add_heading("Reading note", level=1)
-    doc.add_paragraph(
-        "This report preserves each model's independent answer and its revised second-round position. "
-        "Majority agreement is not treated as proof; the human reader remains the final decision-maker."
-    )
+    if mode == "ask":
+        doc.add_heading("Answer", level=1)
+        doc.add_paragraph(answers[0].text)
+    else:
+        doc.add_heading("Round 1 — Independent answers", level=1)
+        for a in answers:
+            doc.add_heading(a.agent.name, level=2)
+            doc.add_paragraph(a.text)
+        doc.add_heading("Round 2 — Anonymous cross-review", level=1)
+        for a in answers:
+            doc.add_heading(a.agent.name, level=2)
+            doc.add_paragraph(a.round2_text or "Round 2 not run.")
     doc.save(path)
 
 
 def main() -> int:
+    mode = os.getenv("PANEL_MODE", "debate").strip().lower()
+    if mode not in {"ask", "debate"}:
+        raise SystemExit("PANEL_MODE must be ask or debate.")
     topic = os.getenv("PANEL_TOPIC", "").strip()
     if not topic:
-        raise SystemExit("PANEL_TOPIC is empty")
-
-    rebut = _env_bool("PANEL_REBUT", True)
+        raise SystemExit("PANEL_TOPIC is empty.")
     output_format = os.getenv("OUTPUT_FORMAT", "both").strip().lower()
     if output_format not in {"md", "docx", "both"}:
-        raise SystemExit("OUTPUT_FORMAT must be md, docx, or both")
+        raise SystemExit("OUTPUT_FORMAT must be md, docx, or both.")
 
     timeout = float(os.getenv("PANEL_TIMEOUT", "300"))
     output_dir = Path(os.getenv("OUTPUT_DIR", "output")).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     run_id = os.getenv("GITHUB_RUN_ID", "local")
 
-    agents = load_agents()
-    print(f"Round 1: asking {len(agents)} agent(s) independently", flush=True)
+    agents = load_agents(mode)
+    print(f"Mode={mode}; starting {len(agents)} agent(s).", flush=True)
     prompt = ROUND1_PROMPT.format(topic=topic)
 
     by_slot = {}
@@ -355,55 +364,59 @@ def main() -> int:
             answer = future.result()
             by_slot[answer.agent.slot] = answer
             print(
-                f"  {answer.agent.name}: {answer.status}, {answer.seconds:.1f}s, "
-                f"tokens {answer.tokens_in}/{answer.tokens_out}",
+                f"Round 1 | {answer.agent.name}: {answer.status}; "
+                f"{answer.seconds:.1f}s; tokens {answer.tokens_in}/{answer.tokens_out}",
                 flush=True,
             )
-
     answers = [by_slot[a.slot] for a in agents]
 
-    if rebut:
-        ok = [a for a in answers if a.status == "ok"]
-        print(f"Round 2: reviewing {len(ok)} successful round-1 answer(s)", flush=True)
-        with ThreadPoolExecutor(max_workers=max(1, len(ok))) as pool:
-            futures = []
-            for me in ok:
-                others = [x for x in ok if x is not me]
-                if others:
-                    blocks = []
-                    for idx, other in enumerate(others, start=1):
-                        blocks.append(f"### Reviewer {idx}\n{other.text}")
-                    round2_prompt = ROUND2_PROMPT.format(
-                        topic=topic,
-                        own=me.text,
-                        others="\n\n".join(blocks),
-                    )
-                else:
-                    round2_prompt = SELF_REVIEW_PROMPT.format(topic=topic, own=me.text)
-                futures.append(pool.submit(ask_round2, me, round2_prompt, timeout))
-            for future in as_completed(futures):
-                future.result()
+    if mode == "ask":
+        answers[0].round2_status = "not_applicable"
     else:
-        for a in answers:
-            a.round2_status = "disabled"
+        ok = [a for a in answers if a.status == "ok"]
+        if len(ok) != 2:
+            print("Round 2 skipped because both round-1 answers are required.", file=sys.stderr)
+            for a in answers:
+                a.round2_status = "skipped"
+        else:
+            print("Round 2: anonymous cross-review.", flush=True)
+            prompts = {
+                ok[0].agent.slot: ROUND2_PROMPT.format(topic=topic, own=ok[0].text, other=ok[1].text),
+                ok[1].agent.slot: ROUND2_PROMPT.format(topic=topic, own=ok[1].text, other=ok[0].text),
+            }
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(ask_round2, a, prompts[a.agent.slot], timeout)
+                    for a in ok
+                ]
+                for future in as_completed(futures):
+                    future.result()
 
-    markdown = report_markdown(topic, answers, run_id)
+    stem = "answer" if mode == "ask" else "panel"
+    markdown = report_markdown(mode, topic, answers, run_id)
     if output_format in {"md", "both"}:
-        (output_dir / "panel.md").write_text(markdown, encoding="utf-8")
+        (output_dir / f"{stem}.md").write_text(markdown, encoding="utf-8")
     if output_format in {"docx", "both"}:
-        write_docx(output_dir / "panel.docx", topic, answers, run_id)
+        write_docx(output_dir / f"{stem}.docx", mode, topic, answers, run_id)
 
     (output_dir / "RUN_SUMMARY.txt").write_text(
-        f"run_id={run_id}\npanel_size={len(answers)}\noutput_format={output_format}\n",
+        "\n".join([
+            f"run_id={run_id}",
+            f"mode={mode}",
+            f"model_count={len(answers)}",
+            f"output_format={output_format}",
+            *[
+                f"agent_{a.agent.slot}={a.agent.provider}/{a.agent.model};round1={a.status};round2={a.round2_status}"
+                for a in answers
+            ],
+        ]) + "\n",
         encoding="utf-8",
     )
 
     print(f"Output written to: {output_dir}", flush=True)
-    failed = [a.agent.name for a in answers if a.status != "ok"]
-    if failed:
-        print("Round-1 failures: " + ", ".join(failed), file=sys.stderr)
-        return 2
-    return 0
+    failed_r1 = [a for a in answers if a.status != "ok"]
+    failed_r2 = [a for a in answers if mode == "debate" and a.round2_status != "ok"]
+    return 2 if (failed_r1 or failed_r2) else 0
 
 
 if __name__ == "__main__":
