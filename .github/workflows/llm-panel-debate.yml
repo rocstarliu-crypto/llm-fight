@@ -20,8 +20,9 @@ on:
         type: choice
         options: [tokenclub, openrouter, openai, anthropic, google]
       model_1:
-        description: "模型1 ID（使用服务商控制台精确模型名）"
+        description: "模型1 ID；TokenClub默认 gpt-5.5"
         required: true
+        default: "gpt-5.5"
         type: string
       provider_2:
         description: "debate模式模型2厂商；ask模式忽略"
@@ -30,9 +31,9 @@ on:
         type: choice
         options: [tokenclub, openrouter, openai, anthropic, google]
       model_2:
-        description: "debate模式模型2 ID；ask模式留空"
+        description: "debate模式模型2 ID；默认 gpt-5.5"
         required: false
-        default: ""
+        default: "gpt-5.5"
         type: string
       output_format:
         description: "输出格式"
