@@ -1,57 +1,45 @@
-name: LLM Panel - 2 Round Debate
+name: LLM Panel - Cloud Ask or Debate
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "ask=单模型咨询；debate=双模型两轮讨论"
+        required: true
+        default: "ask"
+        type: choice
+        options: [ask, debate]
       topic:
-        description: "要讨论/评审的主题"
+        description: "你的问题/主题"
         required: true
         type: string
       provider_1:
         description: "模型1厂商"
         required: true
-        default: "openrouter"
+        default: "tokenclub"
         type: choice
-        options:
-          - openrouter
-          - openai
-          - anthropic
-          - google
+        options: [tokenclub, openrouter, openai, anthropic, google]
       model_1:
-        description: "模型1 ID（必须与所选厂商匹配）"
+        description: "模型1 ID（使用服务商控制台精确模型名）"
         required: true
-        default: "~openai/gpt-mini-latest"
         type: string
       provider_2:
-        description: "模型2厂商；只用一个模型时选 none"
+        description: "debate模式模型2厂商；ask模式忽略"
         required: true
-        default: "none"
+        default: "tokenclub"
         type: choice
-        options:
-          - none
-          - openrouter
-          - openai
-          - anthropic
-          - google
+        options: [tokenclub, openrouter, openai, anthropic, google]
       model_2:
-        description: "模型2 ID；provider_2=none 时留空"
+        description: "debate模式模型2 ID；ask模式留空"
         required: false
         default: ""
         type: string
-      rebut:
-        description: "执行第2轮互评/反驳"
-        required: true
-        default: true
-        type: boolean
       output_format:
         description: "输出格式"
         required: true
         default: "both"
         type: choice
-        options:
-          - both
-          - md
-          - docx
+        options: [both, md, docx]
 
 permissions:
   contents: write
@@ -61,10 +49,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  debate:
+  run:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -79,20 +66,31 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r llm_panel_agent_team/requirements-actions.txt
 
-      - name: Run two-round panel
+      - name: Syntax check
+        run: |
+          python -m py_compile llm_panel_agent_team/action_panel_runner.py
+          python -m py_compile llm_panel_agent_team/parse_issue_command.py
+
+      - name: Run cloud consultation / debate
         env:
+          PANEL_MODE: ${{ inputs.mode }}
           PANEL_TOPIC: ${{ inputs.topic }}
-          PANEL_REBUT: ${{ inputs.rebut }}
           OUTPUT_FORMAT: ${{ inputs.output_format }}
           OUTPUT_DIR: llm_panel_agent_team/output/run_${{ github.run_id }}
           PROVIDER_1: ${{ inputs.provider_1 }}
           MODEL_1: ${{ inputs.model_1 }}
           PROVIDER_2: ${{ inputs.provider_2 }}
           MODEL_2: ${{ inputs.model_2 }}
+          TOKENCLUB_API_KEY: ${{ secrets.TOKENCLUB_API_KEY }}
+          TOKENCLUB_BASE_URL: ${{ vars.TOKENCLUB_BASE_URL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          PANEL_API_KEY_1: ${{ secrets.PANEL_API_KEY_1 }}
+          PANEL_API_KEY_2: ${{ secrets.PANEL_API_KEY_2 }}
+          PANEL_BASE_URL_1: ${{ vars.PANEL_BASE_URL_1 }}
+          PANEL_BASE_URL_2: ${{ vars.PANEL_BASE_URL_2 }}
           PANEL_TIMEOUT: "300"
         run: python llm_panel_agent_team/action_panel_runner.py
 
@@ -113,10 +111,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --rebase origin "$GITHUB_REF_NAME"
-          git add "llm_panel_agent_team/output/run_${GITHUB_RUN_ID}"
+          git add "llm_panel_agent_team/output/run_$GITHUB_RUN_ID"
           if git diff --cached --quiet; then
             echo "No output changes to commit."
           else
-            git commit -m "Add LLM panel output for run ${GITHUB_RUN_ID}"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
+            git commit -m "Add LLM result for run $GITHUB_RUN_ID"
+            git push origin "HEAD:$GITHUB_REF_NAME"
           fi
