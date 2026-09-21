@@ -1,0 +1,138 @@
+name: LLM Panel - GitHub Issue Chat
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: llm-panel-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  chat:
+    if: >-
+      github.event.issue.pull_request == null &&
+      (github.actor == github.repository_owner ||
+       github.event.comment.author_association == 'OWNER' ||
+       github.event.comment.author_association == 'MEMBER' ||
+       github.event.comment.author_association == 'COLLABORATOR') &&
+      (startsWith(github.event.comment.body, '/ask') ||
+       startsWith(github.event.comment.body, '/debate'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: llm_panel_agent_team/requirements-actions.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r llm_panel_agent_team/requirements-actions.txt
+
+      - name: Syntax check
+        run: |
+          python -m py_compile llm_panel_agent_team/action_panel_runner.py
+          python -m py_compile llm_panel_agent_team/parse_issue_command.py
+
+      - name: Parse chat command
+        id: parse
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: python llm_panel_agent_team/parse_issue_command.py
+
+      - name: Acknowledge request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "🤖 已收到：**${{ steps.parse.outputs.mode }}** 模式已启动。GitHub Actions Run ID：$GITHUB_RUN_ID。"
+
+      - name: Run cloud consultation / debate
+        env:
+          PANEL_MODE: ${{ steps.parse.outputs.mode }}
+          PANEL_TOPIC: ${{ steps.parse.outputs.topic }}
+          OUTPUT_FORMAT: ${{ steps.parse.outputs.output_format }}
+          OUTPUT_DIR: llm_panel_agent_team/output/run_${{ github.run_id }}
+          PROVIDER_1: ${{ steps.parse.outputs.provider_1 }}
+          MODEL_1: ${{ steps.parse.outputs.model_1 }}
+          PROVIDER_2: ${{ steps.parse.outputs.provider_2 }}
+          MODEL_2: ${{ steps.parse.outputs.model_2 }}
+          TOKENCLUB_API_KEY: ${{ secrets.TOKENCLUB_API_KEY }}
+          TOKENCLUB_BASE_URL: ${{ vars.TOKENCLUB_BASE_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          PANEL_API_KEY_1: ${{ secrets.PANEL_API_KEY_1 }}
+          PANEL_API_KEY_2: ${{ secrets.PANEL_API_KEY_2 }}
+          PANEL_BASE_URL_1: ${{ vars.PANEL_BASE_URL_1 }}
+          PANEL_BASE_URL_2: ${{ vars.PANEL_BASE_URL_2 }}
+          PANEL_TIMEOUT: "300"
+        run: python llm_panel_agent_team/action_panel_runner.py
+
+      - name: Upload result artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-panel-run-${{ github.run_id }}
+          path: llm_panel_agent_team/output/run_${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Commit result into output folder
+        if: success()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH="${{ github.event.repository.default_branch }}"
+          git pull --rebase origin "$BRANCH"
+          git add "llm_panel_agent_team/output/run_$GITHUB_RUN_ID"
+          git commit -m "Add LLM result for issue #${{ github.event.issue.number }}, run $GITHUB_RUN_ID"
+          git push origin "HEAD:$BRANCH"
+
+      - name: Reply with result links
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+          MODE: ${{ steps.parse.outputs.mode }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          STEM="panel"
+          if [ "$MODE" = "ask" ]; then STEM="answer"; fi
+          BASE="https://github.com/$REPO/blob/$DEFAULT_BRANCH/llm_panel_agent_team/output/run_$GITHUB_RUN_ID"
+          RUN_URL="https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID"
+          BODY="$(cat <<EOF
+          ✅ **运行完成**
+
+          - Run ID: $GITHUB_RUN_ID
+          - Markdown: [打开 $STEM.md]($BASE/$STEM.md)
+          - Word: [打开/下载 $STEM.docx]($BASE/$STEM.docx?raw=1)
+          - [查看本次 Action]($RUN_URL)
+          EOF
+          )"
+          gh issue comment "$ISSUE_NUMBER" --body "$BODY"
+
+      - name: Reply on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          RUN_URL="https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID"
+          gh issue comment "$ISSUE_NUMBER" --body "❌ 本次运行失败。Run ID：$GITHUB_RUN_ID。请查看 [Action 日志]($RUN_URL)。API Key 不会写入结果或评论。"

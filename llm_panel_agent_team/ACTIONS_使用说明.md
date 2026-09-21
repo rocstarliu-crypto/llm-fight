@@ -1,166 +1,275 @@
-# GitHub Actions 云端版使用说明
+# GitHub 云端 AI：单模型咨询 + 双模型讨论
 
-## 结论
+## 一句话
 
-这个版本不再依赖你的 Windows 电脑配置 Python 环境。运行发生在 GitHub Actions 的云端机器中：
+以后可以把 GitHub 的一个固定 Issue 当成“AI 输入窗口”：
+
+- `/ask`：一个 Key / 一个模型，直接咨询问题；
+- `/debate`：两个模型先独立回答，再进行第二轮匿名互评/反驳；
+- 本地电脑不用配置 Python；
+- GitHub Actions 自动安装依赖、调用 API、生成 Word/Markdown；
+- 结果自动进入 `llm_panel_agent_team/output/run_<ID>/` 并回帖结果链接。
+
+---
+
+## 1. 两种模式
+
+### 单模型咨询 ask
 
 ```text
-输入主题 + 选择模型
+你在入口 Issue 留言
         ↓
-GitHub Actions 自动启动 Ubuntu
+/ask provider:model
+你的问题
         ↓
-自动安装 Python + 依赖
+GitHub Action 自动启动
         ↓
-第1轮：1～2个模型独立回答
+一个模型回答
         ↓
-第2轮：互相匿名评审/反驳
-        ↓
-自动生成 panel.md / panel.docx
-        ↓
-保存到 llm_panel_agent_team/output/run_<运行ID>/
-        ↓
-同时保存为 GitHub Actions Artifact
+answer.md + answer.docx
 ```
 
-## 一、Key 放在哪里
+这相当于：不在 ChatGPT 问，而是在 GitHub 中提交问题，让云端 API 回答。
 
-真实 API Key **不要写在提示词、README、代码或 Run workflow 普通输入框里**。
+### 双模型讨论 debate
 
-进入仓库：
+```text
+同一个问题
+   ↓
+模型1独立回答 ─┐
+模型2独立回答 ─┘
+   ↓
+第二轮匿名互评 / 反驳 / 修正
+   ↓
+panel.md + panel.docx
+```
 
-**Settings → Secrets and variables → Actions → New repository secret**
+---
 
-按实际使用的厂商添加即可：
+## 2. 支持的 Provider
 
-| 厂商 | Secret 名称 |
-|---|---|
-| OpenRouter | `OPENROUTER_API_KEY` |
-| OpenAI | `OPENAI_API_KEY` |
-| Anthropic | `ANTHROPIC_API_KEY` |
-| Google Gemini | `GOOGLE_API_KEY` |
+| Provider | 默认 Secret | Base URL |
+|---|---|---|
+| TokenClub | `TOKENCLUB_API_KEY` | 默认 `https://api.tokenclub.hk/v1`，可修改 |
+| OpenRouter | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` |
+| OpenAI | `OPENAI_API_KEY` | 官方默认 |
+| Anthropic | `ANTHROPIC_API_KEY` | 官方默认 |
+| Google | `GOOGLE_API_KEY` | 官方默认 |
 
-不使用的厂商不需要添加。
+TokenClub 按 OpenAI-compatible 方式调用，即：
 
-### 一个 Key 能不能跑两个模型？
+```text
+OpenAI Python SDK
+        +
+TokenClub API Key
+        +
+自定义 Base URL
+        +
+TokenClub 控制台精确模型 ID
+```
 
-可以。例如只有一个 OpenRouter Key：
+### TokenClub Base URL 可修改
 
-- provider_1 = `openrouter`
-- model_1 = 你选择的 OpenRouter 模型A
-- provider_2 = `openrouter`
-- model_2 = 你选择的 OpenRouter 模型B
+程序默认尝试：
 
-两个模型会共用 `OPENROUTER_API_KEY`。
+`https://api.tokenclub.hk/v1`
 
-### 如果是两个不同厂商
+如果你在 TokenClub 控制台看到的 API Base URL 不同：
 
-例如：
+**Settings → Secrets and variables → Actions → Variables → New repository variable**
 
-- Agent 1：OpenAI
-- Agent 2：Anthropic
+建立：
 
-则分别保存：
+`TOKENCLUB_BASE_URL`
 
-- `OPENAI_API_KEY`
-- `ANTHROPIC_API_KEY`
+值填写 TokenClub 控制台给出的完整 Base URL。
 
-## 二、如何运行
+此后不用修改 Python。
+
+---
+
+## 3. Key 只配置一次
 
 进入：
 
-**GitHub 仓库 → Actions → LLM Panel - 2 Round Debate → Run workflow**
+**仓库 → Settings → Secrets and variables → Actions → Secrets**
 
-填写：
+### 一个 TokenClub Key
 
-| 输入项 | 含义 |
-|---|---|
-| topic | 你的主题/问题 |
-| provider_1 | 第1个模型厂商 |
-| model_1 | 第1个模型 ID |
-| provider_2 | 第2个模型厂商；只用一个就选 none |
-| model_2 | 第2个模型 ID |
-| rebut | 是否运行第2轮，建议保持 true |
-| output_format | both / md / docx |
+建立：
 
-点击 **Run workflow** 后，电脑可以关闭。任务在 GitHub Actions 云端执行。
+`TOKENCLUB_API_KEY`
 
-## 三、成功标志
+之后 `ask` 可直接使用；`debate` 的两个 TokenClub 模型也可以共用这个 Key。
 
-Action 页面应依次通过：
+### 两个模型分别使用两个 Key
 
-1. Checkout repository
-2. Set up Python
-3. Install dependencies
-4. Run two-round panel
-5. Upload result artifact
-6. Commit result into output folder
+可另外建立：
 
-成功后仓库会出现：
+- `PANEL_API_KEY_1`
+- `PANEL_API_KEY_2`
+
+优先级：
 
 ```text
-llm_panel_agent_team/
-└─ output/
-   └─ run_<运行ID>/
-      ├─ panel.md
-      ├─ panel.docx
-      └─ RUN_SUMMARY.txt
+PANEL_API_KEY_1 / PANEL_API_KEY_2
+        ↓ 如果没配置
+对应厂商的 TOKENCLUB_API_KEY / OPENROUTER_API_KEY / ...
 ```
 
-同时 Actions 运行页面底部会有可下载 Artifact：
+所以同时支持：
+
+- 1 个 Key → 1 个模型；
+- 1 个 Key → 2 个模型；
+- 2 个不同 Key → 2 个模型；
+- 2 个不同厂商 → 2 个模型。
+
+**真实 Key 不要写到 Issue、评论、README 或普通 workflow 输入框。**
+
+---
+
+## 4. 最简单的输入接口：固定 Issue
+
+### 单模型咨询
+
+在入口 Issue 下评论：
 
 ```text
-llm-panel-run-<运行ID>
+/ask tokenclub:gpt-5.6-sol
+请详细分析：
+为什么……
 ```
 
-## 四、只有一个模型时
-
-也支持。
-
-第一轮：模型独立回答。
-
-第二轮：因为没有其他模型可互评，程序自动改成“对自己第一轮答案做对抗式复审”，寻找错误、遗漏和过度自信的结论。
-
-真正的“模型互相讨论”建议配置两个模型。
-
-## 五、入口提示词
-
-以后你可以把下面这段交给能够操作 GitHub 的 ChatGPT Work / Codex / GitHub 智能体：
+格式只有两部分：
 
 ```text
-请在 GitHub 仓库 rocstarliu-crypto/llm-fight 中运行
-“LLM Panel - 2 Round Debate”工作流。
-
-主题：
-【这里写主题】
-
-模型1：
-provider = openrouter
-model = 【模型ID】
-
-模型2：
-provider = openrouter
-model = 【模型ID】
-（如果只需要一个模型，provider_2=none）
-
-要求：
-1. 执行第1轮独立回答；
-2. 执行第2轮匿名互评/反驳；
-3. output_format=both；
-4. API Key 只读取 GitHub Actions Secrets，禁止输出、打印或写入仓库；
-5. 运行结束后检查任务状态；
-6. 告诉我本次 GitHub Actions run ID；
-7. 返回 llm_panel_agent_team/output/run_<run ID>/ 下的 panel.md、panel.docx；
-8. 如果失败，读取失败步骤和日志，定位原因后修复工作流再运行。
+第一行：/ask 厂商:模型ID
+第二行开始：你的完整问题
 ```
 
-## 六、关于“一次性 Key”
+### 双模型讨论
 
-GitHub 的 `workflow_dispatch` 输入框不是专门的密码输入通道，因此不建议把一次性 Key 直接和主题一起填写。
+```text
+/debate tokenclub:gpt-5.6-sol tokenclub:claude-sonnet-4-6
+请围绕以下主题进行两轮讨论：
+……
+```
 
-如果你确实只想临时使用某个 Key：
+也可跨接口：
 
-1. 运行前把它保存成对应的 GitHub Actions Secret；
-2. 运行 Action；
-3. 运行完成后删除或替换该 Secret。
+```text
+/debate tokenclub:gpt-5.6-sol openrouter:anthropic/claude-sonnet-4.5
+……
+```
 
-这样 Key 不会进入输出文件和普通运行参数。
+---
+
+## 5. 提交评论后发生什么
+
+只要评论第一行以 `/ask` 或 `/debate` 开头：
+
+1. GitHub 自动触发 `LLM Panel - GitHub Issue Chat`；
+2. 自动建立 Ubuntu 云端运行环境；
+3. 自动安装 Python 和全部依赖；
+4. 从 GitHub Secrets 读取 Key；
+5. 执行 ask 或 debate；
+6. 自动生成 Word / Markdown；
+7. 自动提交到 output 文件夹；
+8. 同时保存 Actions Artifact；
+9. Issue 自动回复 Run ID 和结果链接。
+
+### ask 输出
+
+```text
+llm_panel_agent_team/output/run_<ID>/
+├─ answer.md
+├─ answer.docx
+└─ RUN_SUMMARY.txt
+```
+
+### debate 输出
+
+```text
+llm_panel_agent_team/output/run_<ID>/
+├─ panel.md
+├─ panel.docx
+└─ RUN_SUMMARY.txt
+```
+
+---
+
+## 6. 传统 Actions 表单仍保留
+
+路径：
+
+**Actions → LLM Panel - Cloud Ask or Debate → Run workflow**
+
+可手动选择：
+
+- mode：ask / debate
+- topic
+- provider_1 / model_1
+- provider_2 / model_2
+- output_format
+
+所以有两个入口：
+
+```text
+入口A：固定 Issue 评论     ← 最方便，推荐日常使用
+入口B：Actions Run workflow ← 配置更直观，适合测试
+```
+
+---
+
+## 7. TokenClub 常见错误
+
+### 401 / Unauthorized
+
+检查 Key 是否正确、是否失效、账户是否有可用额度。
+
+### model not found
+
+`model` 必须填 TokenClub 控制台显示的精确模型 ID。
+
+### endpoint / 404
+
+检查 `TOKENCLUB_BASE_URL`。
+
+默认值：
+
+`https://api.tokenclub.hk/v1`
+
+如果 TokenClub 控制台提供了其他地址，以控制台为准。
+
+---
+
+## 8. 安全
+
+Issue 工作流只响应仓库 Owner / Member / Collaborator 发出的 `/ask` 与 `/debate`，防止陌生人消耗你的 API 余额。
+
+如果仓库是公开仓库，那么：
+
+- 你写在 Issue 里的问题是公开的；
+- 自动提交到 `output/` 的结果也是公开的。
+
+涉及环评项目、企业资料、合同、客户信息等保密内容时，应使用私有仓库，或后续启用“只保存 Artifact、不写回仓库”的保密模式。
+
+---
+
+## 9. 推荐日常用法
+
+### 普通咨询
+
+```text
+/ask tokenclub:你的模型ID
+【你的问题】
+```
+
+### 重要问题交叉验证
+
+```text
+/debate tokenclub:模型A tokenclub:模型B
+【你的问题】
+```
+
+把模型 ID 换成 TokenClub 控制台当前实际提供的模型即可。
