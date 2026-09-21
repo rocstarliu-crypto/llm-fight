@@ -108,7 +108,7 @@ jobs:
           if [ "$MODE" = "ask" ]; then STEM="answer"; fi
           BRANCH="${{ github.event.repository.default_branch }}"\n          BASE="https://github.com/$REPO/blob/$BRANCH/llm_panel_agent_team/output/run_$GITHUB_RUN_ID"
           RUN_URL="https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID"
-          BODY="✅ **运行完成**\n\n- Run ID: `$GITHUB_RUN_ID`\n- Markdown: [打开 $STEM.md]($BASE/$STEM.md)\n- Word: [打开/下载 $STEM.docx]($BASE/$STEM.docx?raw=1)\n- [查看本次 Action]($RUN_URL)"
+          BODY="✅ **运行完成**\n\n- Run ID: $GITHUB_RUN_ID\n- Markdown: [打开 $STEM.md]($BASE/$STEM.md)\n- Word: [打开/下载 $STEM.docx]($BASE/$STEM.docx?raw=1)\n- [查看本次 Action]($RUN_URL)"
           gh issue comment "$ISSUE_NUMBER" --body "$BODY"
 
       - name: Reply on failure
