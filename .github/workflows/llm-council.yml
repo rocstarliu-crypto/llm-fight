@@ -22,8 +22,6 @@ permissions:
   contents: read
   issues: write
 
-actions:
-
 concurrency:
   group: llm-council-${{ github.event.issue.number || github.run_id }}
   cancel-in-progress: false
