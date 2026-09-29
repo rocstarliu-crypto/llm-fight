@@ -1,0 +1,54 @@
+name: Council V2.0 - Static CI
+
+on:
+  push:
+    branches: ["dev/council-v2.0"]
+    paths:
+      - "llm_panel_agent_team/council_runner.py"
+      - "llm_panel_agent_team/parse_council_command.py"
+      - "llm_panel_agent_team/council_roles.json"
+      - ".github/workflows/llm-council.yml"
+      - ".github/workflows/council-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  static-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python syntax check
+        run: |
+          python -m py_compile llm_panel_agent_team/council_runner.py
+          python -m py_compile llm_panel_agent_team/parse_council_command.py
+
+      - name: Validate roles JSON
+        run: python -m json.tool llm_panel_agent_team/council_roles.json > /dev/null
+
+      - name: Parser unit smoke test
+        run: |
+          python - <<'PY'
+          from llm_panel_agent_team.parse_council_command import parse
+
+          body = "/council openai:mod openai:a1 openai:a2 anthropic:a3 openrouter:a4\n测试议题"
+          result = parse(body)
+          assert result["mode"] == "council"
+          assert result["agent_count"] == "4"
+          assert result["moderator_provider"] == "openai"
+          assert result["moderator_model"] == "mod"
+          assert result["topic"] == "测试议题"
+          assert result["agent_specs"].count(";") == 3
+
+          try:
+              parse("/council openai:mod openai:a1 openai:a2\n人数不足")
+          except ValueError:
+              pass
+          else:
+              raise AssertionError("Council must reject fewer than 3 participants")
+          PY
