@@ -1,0 +1,11 @@
+name: Action Smoke Test
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ACTION_SMOKE_OK
