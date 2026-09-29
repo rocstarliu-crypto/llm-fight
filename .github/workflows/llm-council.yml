@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       agents:
-        description: "3-5 participant specs separated by spaces"
+        description: "2-5 participant specs separated by spaces"
         required: true
         type: string
       topic:
