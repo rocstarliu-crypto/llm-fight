@@ -1,0 +1,209 @@
+name: AI Council Acceptance Bridge
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: council-acceptance-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: >-
+      github.event.issue.pull_request == null &&
+      (github.actor == github.repository_owner ||
+       github.event.comment.author_association == 'OWNER' ||
+       github.event.comment.author_association == 'MEMBER' ||
+       github.event.comment.author_association == 'COLLABORATOR') &&
+      startsWith(github.event.comment.body, '/council')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Read acceptance version
+        uses: actions/checkout@v4
+        with:
+          ref: dev/council-v2.0
+
+      - name: Prepare Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: llm_panel_agent_team/requirements-actions.txt
+
+      - name: Install required packages
+        run: python -m pip install -r llm_panel_agent_team/requirements-actions.txt
+
+      - name: Parse boss comment
+        id: parse
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: python llm_panel_agent_team/parse_council_command.py
+
+      - name: Tell boss the meeting started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "🏛️ 已收到你的 /council 指令。本次按 **1 个主持 AI + ${{ steps.parse.outputs.agent_count }} 个参会 AI** 小规模实跑。先做门禁硬校验，再跑真实讨论。Run ID：$GITHUB_RUN_ID"
+
+      - name: Check the hard rules first
+        shell: bash
+        run: |
+          python -m py_compile llm_panel_agent_team/council_runner.py
+          python -m py_compile llm_panel_agent_team/parse_council_command.py
+          cd llm_panel_agent_team
+          python council_acceptance_test.py | tee /tmp/council_selftest.txt
+
+      - name: Post hard-rule check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          {
+            echo "## 结构性验收"
+            echo
+            cat /tmp/council_selftest.txt
+          } > /tmp/selftest_comment.md
+          gh issue comment "$ISSUE_NUMBER" --body-file /tmp/selftest_comment.md
+
+      - name: Run real Council
+        id: council
+        shell: bash
+        env:
+          COUNCIL_TOPIC: ${{ steps.parse.outputs.topic }}
+          MODERATOR_PROVIDER: ${{ steps.parse.outputs.moderator_provider }}
+          MODERATOR_MODEL: ${{ steps.parse.outputs.moderator_model }}
+          COUNCIL_AGENT_SPECS: ${{ steps.parse.outputs.agent_specs }}
+          OUTPUT_FORMAT: md
+          OUTPUT_DIR: llm_panel_agent_team/output/council_${{ github.run_id }}
+          TOKENCLUB_API_KEY: ${{ secrets.TOKENCLUB_API_KEY }}
+          TOKENCLUB_BASE_URL: ${{ vars.TOKENCLUB_BASE_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          PANEL_API_KEY_0: ${{ secrets.PANEL_API_KEY_0 }}
+          PANEL_API_KEY_1: ${{ secrets.PANEL_API_KEY_1 }}
+          PANEL_API_KEY_2: ${{ secrets.PANEL_API_KEY_2 }}
+          PANEL_API_KEY_3: ${{ secrets.PANEL_API_KEY_3 }}
+          PANEL_API_KEY_4: ${{ secrets.PANEL_API_KEY_4 }}
+          PANEL_API_KEY_5: ${{ secrets.PANEL_API_KEY_5 }}
+          PANEL_BASE_URL_0: ${{ vars.PANEL_BASE_URL_0 }}
+          PANEL_BASE_URL_1: ${{ vars.PANEL_BASE_URL_1 }}
+          PANEL_BASE_URL_2: ${{ vars.PANEL_BASE_URL_2 }}
+          PANEL_BASE_URL_3: ${{ vars.PANEL_BASE_URL_3 }}
+          PANEL_BASE_URL_4: ${{ vars.PANEL_BASE_URL_4 }}
+          PANEL_BASE_URL_5: ${{ vars.PANEL_BASE_URL_5 }}
+          PANEL_TIMEOUT: "300"
+        run: |
+          mkdir -p "$OUTPUT_DIR"
+          set +e
+          python llm_panel_agent_team/council_runner.py | tee "$OUTPUT_DIR/RUN_LOG.txt"
+          CODE=${PIPESTATUS[0]}
+          echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Confirm result file exists
+        run: test -f "llm_panel_agent_team/output/council_${{ github.run_id }}/council.md"
+
+      - name: Split report into visible stages
+        shell: bash
+        run: |
+          FILE="llm_panel_agent_team/output/council_${{ github.run_id }}/council.md"
+          python - "$FILE" <<'PY'
+          from pathlib import Path
+          import sys
+
+          text = Path(sys.argv[1]).read_text(encoding="utf-8")
+          markers = [
+              ("r1", "## R1 — 隔离式独立回答"),
+              ("r2", "## R2 — 交叉质疑"),
+              ("r3", "## R3 — 修正后的最终立场"),
+              ("final", "## A0 主持人会议纪要"),
+          ]
+          found = []
+          for key, marker in markers:
+              idx = text.find(marker)
+              if idx >= 0:
+                  found.append((idx, key))
+          found.sort()
+          for i, (idx, key) in enumerate(found):
+              end = found[i + 1][0] if i + 1 < len(found) else len(text)
+              chunk = text[idx:end].strip()
+              if key == "final":
+                  cut = chunk.find("## 调用统计")
+                  if cut >= 0:
+                      chunk = chunk[:cut].strip()
+              Path(f"/tmp/{key}.md").write_text(chunk + "\n", encoding="utf-8")
+          PY
+
+      - name: Post R1 actual output
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -f /tmp/r1.md ]; then gh issue comment "$ISSUE_NUMBER" --body-file /tmp/r1.md; fi
+
+      - name: Post R2 actual output
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -f /tmp/r2.md ]; then gh issue comment "$ISSUE_NUMBER" --body-file /tmp/r2.md; fi
+
+      - name: Post R3 actual output
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -f /tmp/r3.md ]; then gh issue comment "$ISSUE_NUMBER" --body-file /tmp/r3.md; fi
+
+      - name: Post final four buckets
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -f /tmp/final.md ]; then gh issue comment "$ISSUE_NUMBER" --body-file /tmp/final.md; fi
+
+      - name: Upload complete record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: council-acceptance-${{ github.run_id }}
+          path: llm_panel_agent_team/output/council_${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Post final status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+          EXIT_CODE: ${{ steps.council.outputs.exit_code }}
+        run: |
+          FILE="llm_panel_agent_team/output/council_${GITHUB_RUN_ID}/council.md"
+          STATUS="TECHNICAL_FAILURE"
+          if [ -f "$FILE" ]; then
+            STATUS="$(grep -m1 '^- Status:' "$FILE" | sed -E 's/^- Status: \*\*([^*]+)\*\*/\1/')"
+          fi
+          RUN_URL="https://github.com/$REPO/actions/runs/$GITHUB_RUN_ID"
+          gh issue comment "$ISSUE_NUMBER" --body "## 本次验收结束
+
+- 会议状态：**$STATUS**
+- 程序返回码：${EXIT_CODE:-unknown}
+- Run ID：$GITHUB_RUN_ID
+- [查看本次完整 GitHub 云端运行]($RUN_URL)
+
+上面的 Issue 评论已经按顺序保留：结构性验收 → R1 → R2 → R3 → 最终四类纪要。"
