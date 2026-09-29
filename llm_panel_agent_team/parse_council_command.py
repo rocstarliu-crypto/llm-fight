@@ -36,9 +36,9 @@ def parse(body: str):
         raise ValueError("Comment must start with /council")
 
     specs = parts[1:]
-    if not 4 <= len(specs) <= 6:
+    if not 3 <= len(specs) <= 6:
         raise ValueError(
-            "/council requires 1 moderator + 3 to 5 participant model specs"
+            "/council requires 1 moderator + 2 to 5 participant model specs"
         )
 
     moderator_provider, moderator_model = parse_agent(specs[0])
