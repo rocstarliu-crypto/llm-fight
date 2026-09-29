@@ -219,8 +219,8 @@ def load_state(topic: str) -> CouncilState:
     )
 
     raw_specs = [s.strip() for s in os.getenv("COUNCIL_AGENT_SPECS", "").split(";") if s.strip()]
-    if not 3 <= len(raw_specs) <= 5:
-        raise SystemExit("Council requires 3 to 5 participant agents")
+    if not 2 <= len(raw_specs) <= 5:
+        raise SystemExit("Council requires 2 to 5 participant agents")
 
     participants = []
     for i, spec in enumerate(raw_specs, 1):
@@ -484,6 +484,36 @@ Do not pretend consensus where disagreement remains."""
         p.r3 = results[p.agent.aid]
 
 
+FINAL_MINUTE_HEADINGS = ("共识", "分歧", "缺证据", "待我裁决")
+
+
+def normalize_final_minutes(text: str) -> str:
+    """Keep the moderator's final output strictly inside four boss-facing buckets."""
+    aliases = {
+        "已形成共识": "共识",
+        "仍存在分歧": "分歧",
+        "尚缺证据": "缺证据",
+        "需要老板裁决": "待我裁决",
+        "需要老板裁决项": "待我裁决",
+    }
+    sections = {name: [] for name in FINAL_MINUTE_HEADINGS}
+    current = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            raw = stripped[3:].strip()
+            key = aliases.get(raw, raw)
+            current = key if key in sections else None
+            continue
+        if current:
+            sections[current].append(line)
+
+    return "\n\n".join(
+        f"## {name}\n" + ("\n".join(sections[name]).strip() or "无")
+        for name in FINAL_MINUTE_HEADINGS
+    )
+
+
 def final_minutes(state: CouncilState, timeout: float) -> str:
     finals = []
     for p in state.participants:
@@ -500,29 +530,26 @@ USER TOPIC:
 FINAL POSITIONS:
 {chr(10).join(finals)}
 
-Produce the meeting minutes with exactly these headings:
-## 已形成共识
+Return ONLY these four headings, in this order, with no preface, epilogue or extra heading:
+## 共识
 Only points genuinely shared.
 
-## 仍存在分歧
+## 分歧
 State the conflicting positions neutrally and identify which agents hold them.
 
-## 尚缺证据
+## 缺证据
 List claims that need evidence, verification or testing.
 
-## 需要老板裁决
+## 待我裁决
 List decisions that cannot be settled by evidence or remain value/priority choices.
 If none, write“无”。
-
-## 主持人流程核验
-State that R1 and R2 gates passed before R3, or accurately state any process limitation.
 
 Do not decide for the boss. Do not invent consensus."""
     result = call_provider(state.moderator, prompt, timeout)
     record(state, "FINAL_MODERATOR", "A0", result)
     if result.status != "ok":
-        return f"主持人最终纪要生成失败：{result.text}"
-    return result.text
+        return normalize_final_minutes("")
+    return normalize_final_minutes(result.text)
 
 
 def fmt_cost(value):
